@@ -1,0 +1,79 @@
+bundle:
+  name: obo-lakebase-writer
+
+variables:
+  lakebase_instance:
+    description: PG17 Lakebase Autoscaling project hosting the demo DB. Set to your project.
+    default: lakebase-demo
+  lakebase_database:
+    description: Postgres database (default DB on the project).
+    default: databricks_postgres
+  lakebase_schema:
+    description: Schema for the demo table.
+    default: obo_demo
+  lakebase_table:
+    description: Demo table written by both the SP and OBO paths.
+    default: obo_writes
+
+resources:
+  jobs:
+    bootstrap_obo_lakebase:
+      name: "[OBO Lakebase] Bootstrap — schema + table + grants"
+      description: |
+        One-time idempotent setup. Creates ${var.lakebase_schema}.${var.lakebase_table}
+        in the ${var.lakebase_instance} project and grants SELECT/INSERT to PUBLIC.
+        Runs as the deploying user (table owner). Run with:
+        `databricks bundle run bootstrap_obo_lakebase -t dev`
+      tasks:
+        - task_key: setup
+          spark_python_task:
+            python_file: ./scripts/setup.py
+          environment_key: serverless
+      environments:
+        - environment_key: serverless
+          spec:
+            client: "1"
+            dependencies:
+              - asyncpg>=0.30.0
+              - databricks-sdk>=0.74.0
+              - nest-asyncio>=1.6.0
+
+  apps:
+    obo-lakebase-writer-app:
+      name: "obo-lakebase-writer"
+      description: "[OBO] Lakebase Writer — write to Lakebase as the signed-in user vs the app SP"
+      source_code_path: ./app
+      # Enables user authorization so the proxy forwards X-Forwarded-Access-Token.
+      # Lakebase credential generation requires the `postgres` scope on the
+      # forwarded user token (verified: a `sql`-only token fails with
+      # "OAuth token does not have required scopes: postgres").
+      user_api_scopes:
+        - postgres
+      config:
+        env:
+          - name: OBO_LAKEBASE_INSTANCE
+            value: ${var.lakebase_instance}
+          - name: OBO_LAKEBASE_DATABASE
+            value: ${var.lakebase_database}
+          - name: OBO_LAKEBASE_SCHEMA
+            value: ${var.lakebase_schema}
+          - name: OBO_LAKEBASE_TABLE
+            value: ${var.lakebase_table}
+
+permissions:
+  - level: CAN_MANAGE
+    user_name: ${workspace.current_user.userName}
+
+# Workspace host comes from your CLI auth/profile (e.g. `-p <profile>` or
+# DATABRICKS_CONFIG_PROFILE), so no host is hardcoded here.
+targets:
+  dev:
+    mode: development
+    default: true
+
+  prod:
+    mode: production
+    workspace:
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/obo-lakebase-writer/prod
+    run_as:
+      user_name: ${workspace.current_user.userName}
